@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NotesSync | Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <nav>
+            <div class="logo">NOTES<span>SYNC</span></div>
+            <div class="nav-links">
+                <a href="editor.html" class="btn btn-primary">+ New Note</a>
+                <a href="settings.html" class="btn btn-secondary">Settings</a>
+            </div>
+        </nav>
+
+        <div class="search-container">
+            <input type="text" id="searchInput" class="search-input" placeholder="Search by title, content or tags...">
+        </div>
+
+        <div id="notesGrid" class="notes-grid">
+            </div>
+    </div>
+    <script type="module" src="js/index.js"></script>
+</body>
+</html>

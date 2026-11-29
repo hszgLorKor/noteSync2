@@ -1,0 +1,31 @@
+
+export default async function removeLecturesSubscription(req, res, client, collection, db){
+    if (!req.params) {
+        return res.status(400).send({ message: "Request body is missing" });
+    }
+    if (!req.params.userID) {
+        return res.status(400).send({ message: "userID is missing" });
+    }
+    const userID = parseInt(req.params.userID);
+    if (!userID || isNaN(userID)) {
+        return res.status(400).send({ message: "userID has to be an integer" });
+    }
+    if (userID < 0) {
+        return res.status(400).send({message: "userID has to be > 0"})
+    }
+
+    const query = { userID: userID, lectures: true };
+
+    // Check if the subscription actually exists before attempting to delete
+    if (await db.collection(collection).findOne(query)) {
+        try {
+            await db.collection(collection).deleteOne(query);
+            return res.status(200).send({message: "Successfully removed subscription from lectures"});
+        } catch (error) {
+            console.error("Error removing lecture subscription:", error);
+            return res.status(500).send({ message: "Error occurred while removing subscription in database" });
+        }
+    } else {
+        return res.status(400).send({message : "subscription doesn't exist"});
+    }
+}
