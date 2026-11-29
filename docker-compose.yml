@@ -1,0 +1,294 @@
+name: notesync2
+
+# Starts the whole NoteSync stack: MongoDB, 4 private DB services (p_db_*),
+# 8 public API services (b_*) and both frontends (f_SPA, f_MPA).
+#
+#   docker compose up -d --build                  # the app
+#   docker compose --profile init up -d --build   # additionally run the DB seeder once
+#   docker compose --profile deploy up -d         # additionally run webhook/updater automation
+#
+# Secrets/overrides go in a local .env file (see .env.example).
+
+networks:
+  notesync:
+    driver: bridge
+
+volumes:
+  mongo_data:
+  notes_uploads:
+
+x-node-healthcheck: &node-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 10s
+
+services:
+  mongo:
+    image: mongo:7
+    networks: [notesync]
+    ports: ["27017:27017"]
+    volumes: ["mongo_data:/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  b_token:
+    build: ./b_token
+    networks: [notesync]
+    ports: ["3006:3006"]
+    environment:
+      PORT: "3006"
+      JWT_SECRET: ${JWT_SECRET:-dev-insecure-change-me}
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  p_db_users:
+    build: ./p_db_users
+    networks: [notesync]
+    ports: ["3011:3011"]
+    environment:
+      PORT: "3011"
+      CONNECTION_STRING: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3011/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  p_db_lectures:
+    build: ./p_db_lectures
+    networks: [notesync]
+    ports: ["3012:3012"]
+    environment:
+      PORT: "3012"
+      CONNECTION_STRING: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3012/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  p_db_subscriptions:
+    build: ./p_db_subscriptions
+    networks: [notesync]
+    ports: ["3013:3013"]
+    environment:
+      PORT: "3013"
+      CONNECTION_STRING: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3013/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  p_db_files:
+    build: ./p_db_files
+    networks: [notesync]
+    ports: ["3014:3014"]
+    environment:
+      PORT: "3014"
+      CONNECTION_STRING: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3014/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_auth:
+    build: ./b_auth
+    networks: [notesync]
+    ports: ["3001:3001"]
+    environment:
+      PORT: "3001"
+      NODE_ENV: production
+      USERS_DB_PORT: p_db_users:3011
+      TOKEN_PORT: b_token:3006
+    depends_on:
+      b_token: { condition: service_healthy }
+      p_db_users: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_users:
+    build: ./b_users
+    networks: [notesync]
+    ports: ["3007:3007"]
+    environment:
+      PORT: "3007"
+      NODE_ENV: production
+      USERS_DB_PORT: p_db_users:3011
+      SUBSCRIPTIONS_DB_PORT: p_db_subscriptions:3013
+      TOKEN_PORT: b_token:3006
+    depends_on:
+      b_token: { condition: service_healthy }
+      p_db_users: { condition: service_healthy }
+      p_db_subscriptions: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3007/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_lectures:
+    build: ./b_lectures
+    networks: [notesync]
+    ports: ["3002:3002"]
+    environment:
+      PORT: "3002"
+      NODE_ENV: production
+      TOKEN_URL: b_token:3006
+      LECTURES_DB_URL: p_db_lectures:3012
+      NOTIFICATIONS_URL: b_notifications:3004
+      SUBSCRIPTIONS_URL: b_subscriptions_JS:3005
+    depends_on:
+      b_token: { condition: service_healthy }
+      p_db_lectures: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_notes_JS:
+    build: ./b_notes_JS
+    networks: [notesync]
+    ports: ["3003:3003"]
+    volumes: ["notes_uploads:/app/uploads"]
+    environment:
+      PORT: "3003"
+      FILES_DB_URL: p_db_files:3014
+      SUBS_DB_URL: p_db_subscriptions:3013
+      SUBS_SERVICE_URL: b_subscriptions_JS:3005
+      TOKEN_SERVICE_URL: b_token:3006
+      USERS_DB_URL: p_db_users:3011
+    depends_on:
+      b_token: { condition: service_healthy }
+      p_db_files: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_subscriptions_JS:
+    build: ./b_subscriptions_JS
+    networks: [notesync]
+    ports: ["3005:3005"]
+    environment:
+      SUBS_PORT: "3005"
+      NODE_ENV: production
+      SUBS_DB_URL: p_db_subscriptions:3013
+      TOKEN_SERVICE_URL: b_token:3006
+      USERS_DB_URL: p_db_users:3011
+    depends_on:
+      b_token: { condition: service_healthy }
+      p_db_subscriptions: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_notifications:
+    build: ./b_notifications
+    networks: [notesync]
+    ports: ["3004:3004"]
+    environment:
+      PORT: "3004"
+      DOMAIN: ${DOMAIN:-localhost}
+      TEST_EMAIL: ${TEST_EMAIL:-test@example.com}
+      EMAIL_SERVER: ${EMAIL_SERVER:-eu-central-1}
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  b_access:
+    build: ./b_access
+    networks: [notesync]
+    ports: ["3000:3000"]
+    environment:
+      PORT: "3000"
+      NODE_ENV: production
+      AUTH: http://b_auth:3001
+      FILES_DB: http://p_db_files:3014
+      LECTURES: http://b_lectures:3002
+      LECTURES_DB: http://p_db_lectures:3012
+      NOTES: http://b_notes_JS:3003
+      NOTIFICATIONS: http://b_notifications:3004
+      SUBSCRIPTIONS: http://b_subscriptions_JS:3005
+      SUBSCRIPTIONS_DB: http://p_db_subscriptions:3013
+      TOKEN_PORT: http://b_token:3006
+      USERS: http://b_users:3007
+      USERS_DB: http://p_db_users:3011
+      WEBHOOK: http://u_github-webhook:3016
+    depends_on:
+      b_auth: { condition: service_healthy }
+      b_users: { condition: service_healthy }
+      b_lectures: { condition: service_healthy }
+      b_notes_JS: { condition: service_healthy }
+      b_subscriptions_JS: { condition: service_healthy }
+      b_notifications: { condition: service_healthy }
+      b_token: { condition: service_healthy }
+      p_db_users: { condition: service_healthy }
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  f_SPA:
+    build: ./f_SPA
+    networks: [notesync]
+    ports: ["8080:80"]
+
+  f_MPA:
+    image: nginx:alpine
+    networks: [notesync]
+    ports: ["8081:80"]
+    volumes: ["./f_MPA/src:/usr/share/nginx/html:ro"]
+
+  # One-shot DB seeder: drops/creates the MongoDB collections and inserts seed
+  # data. Runs only on demand (it wipes data on every run):
+  #   docker compose --profile init run --build u_db_setup
+  u_db_setup:
+    profiles: ["init"]
+    build: ./u_db_setup
+    networks: [notesync]
+    environment:
+      CONNECTION_STRING: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
+    restart: "no"
+
+  # Deployment automation (GitHub webhook -> git pull -> container redeploy).
+  # Host-coupled: u_container-updater needs the Docker socket, and
+  # u_github-webhook's repoConfig paths assume the original split-repo layout.
+  # Not needed to run the app:
+  #   docker compose --profile deploy up -d --build
+  u_github-webhook:
+    profiles: ["deploy"]
+    build: ./u_github-webhook
+    command: ["node", "app.js"]
+    networks: [notesync]
+    ports: ["3016:3016"]
+    volumes:
+      - ./:/src/monorepo:ro
+    environment:
+      PORT: "3016"
+      GIT_SECRET: ${GIT_SECRET:-change-me}
+      INTERNAL_SECRET: ${INTERNAL_SECRET:-change-me}
+      UPDATER_IP: u_container-updater
+      UPDATER_PORT: "3017"
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3016/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  u_container-updater:
+    profiles: ["deploy"]
+    build: ./u_container-updater
+    networks: [notesync]
+    ports: ["3017:3017"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/repo:ro
+    environment:
+      PORT: "3017"
+      TOKEN: ${INTERNAL_SECRET:-change-me}
+      # the app spawns `docker compose up ...` with cwd two levels above its
+      # own dir; point compose at this repo's file explicitly
+      COMPOSE_FILE: /repo/docker-compose.yml

@@ -33,7 +33,53 @@ favicon files (not transferable as text; the SPA builds fine without them).
 Naming convention: `b_*` = public backend API services, `p_db_*` = private
 database services, `f_*` = frontends, `u_*` = utilities.
 
-## Running a service
+## Run everything with Docker Compose
+
+A root `docker-compose.yml` starts the whole stack on any machine with Docker
+(Engine + Compose plugin):
+
+```bash
+cp .env.example .env   # set a real JWT_SECRET at least
+docker compose up -d --build
+```
+
+This starts MongoDB (`mongo:7`), the 4 `p_db_*` DB services, the 8 `b_*` API
+services and both frontends, with healthchecks and correct startup ordering
+(`depends_on: service_healthy`). Everything runs on one `notesync` bridge
+network; services reach each other via the compose service names wired through
+environment variables. Host ports: `b_access` 3000, `b_auth` 3001,
+`b_lectures` 3002, `b_notes_JS` 3003, `b_notifications` 3004,
+`b_subscriptions_JS` 3005, `b_token` 3006, `b_users` 3007, `p_db_users` 3011,
+`p_db_lectures` 3012, `p_db_subscriptions` 3013, `p_db_files` 3014,
+`f_SPA` 8080 (served at `/spa/`), `f_MPA` 8081, `mongo` 27017. Remove the
+`ports:` entries if you want the services to be internal-only.
+
+Check overall health via the aggregator: `http://localhost:3000/healthchecks`
+(`GET /health` on each service also works).
+
+Optional profiles:
+
+- `--profile init`: runs `u_db_setup` once. It **drops and recreates** the
+  MongoDB collections and seeds them, so it is deliberately not part of a
+  normal `up`: `docker compose --profile init run --build u_db_setup`
+- `--profile deploy`: adds `u_github-webhook` (GitHub webhook receiver) and
+  `u_container-updater` (redeploys containers through the mounted Docker
+  socket). These are host-coupled: the updater mounts `/var/run/docker.sock`
+  and this repo at `/repo`, and `u_github-webhook/app.js` `repoConfig` paths
+  still assume the original split-repo layout (`/src/backend/...`) — adjust
+  them to `/src/monorepo/...` (repo is mounted at `/src/monorepo`) if you use
+  the webhook with this monorepo.
+
+Frontend note: `f_SPA/src/services/api.js` has the API base URL hardcoded to
+the production gateway (`https://notessync.lobes.it/api`). To point a local
+SPA at this compose stack, change that one constant and route the prefixes to
+the matching service, e.g. `/api/auth` → `http://localhost:3001`,
+`/api/users` → `:3007`, `/api/lectures` → `:3002`, `/api/notes` → `:3003`,
+`/api/subscriptions` → `:3005`, `/api/access` → `:3000`. `b_notifications`
+sends mail via AWS SES, so real notifications need AWS credentials;
+without them the service still starts and stays healthy.
+
+## Running a single service
 
 Every Node service is configured purely through environment variables and fails
 fast (`process.exit(1)`) if a required one is missing. Typical variables:
